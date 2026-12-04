@@ -72,7 +72,11 @@ class _InputFormState extends State<InputForm> {
       return SingleChildScrollView(
           key: PageStorageKey("Form"),
           child: Form(
-              autovalidateMode: AutovalidateMode.always,
+              // `always` revalidates all ten fields on every keystroke of any
+              // of them. The defaults the form opens with are all valid, so the
+              // only thing it bought was the work; errors still show as soon as
+              // the field in question has been touched.
+              autovalidateMode: AutovalidateMode.onUserInteraction,
               key: _formKey,
               child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -95,7 +99,10 @@ class FormButton extends StatelessWidget {
         builder: (context, densityData) {
       return BlocBuilder<OptionsBloc, OptionsState>(
           builder: (context, optionsData) {
-        if (densityData.isFetching && optionsData.isFetching) {
+        // Either half in flight means the submit is not finished. `&&` let the
+        // button back while one of the two calls was still out - and the two
+        // are fired as a pair, so the gap is ordinary, not theoretical.
+        if (densityData.isFetching || optionsData.isFetching) {
           return const CircularProgressIndicator();
         }
         return BlocBuilder<SelectModelBloc, Model>(builder: (context, model) {
@@ -106,6 +113,9 @@ class FormButton extends StatelessWidget {
               // otherwise.
               if (formKey.currentState!.validate()) {
                 formKey.currentState!.save();
+                // The save wrote every field into the bloc; publish it, so what
+                // the form renders is what was actually submitted.
+                context.read<FormBloc>().onFormSaved();
                 final CalculationRequest request = SubmitBody(
                   model: model,
                   formBody: context.read<FormBloc>().getCurrentForm(),

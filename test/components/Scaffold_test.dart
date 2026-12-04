@@ -13,15 +13,18 @@ import 'package:realoptions/models/forms.dart';
 import 'package:realoptions/models/response.dart';
 import 'package:realoptions/components/AppScaffold.dart';
 import 'package:realoptions/pages/form.dart';
+import 'package:realoptions/pages/density.dart';
+import 'package:realoptions/pages/options.dart';
 import 'package:realoptions/components/CustomTextFields.dart';
 import '../mocks/api_repository_mock.dart';
 import '../mocks/finside_api_mock.dart';
 
-/// The shell's own page storage bucket - the one wrapping the selected page
-/// body - as distinct from the one the Navigator installs above it.
+/// The shell's own page storage bucket - the one wrapping the page bodies -
+/// as distinct from the one the Navigator installs above it. The bodies sit in
+/// an IndexedStack now, so that is what the shell's PageStorage wraps.
 PageStorageBucket shellBucket(WidgetTester tester) => tester
-    .widget<PageStorage>(find.byWidgetPredicate(
-        (Widget widget) => widget is PageStorage && widget.child is InputForm))
+    .widget<PageStorage>(find.byWidgetPredicate((Widget widget) =>
+        widget is PageStorage && widget.child is IndexedStack))
     .bucket;
 
 void main() {
@@ -113,6 +116,35 @@ void main() {
     expect(find.text("Big error!"), findsNothing);
     expect(find.byType(CircularProgressIndicator), findsNothing);
     expect(find.text("Hello: Heston"), findsOneWidget);
+  });
+
+  testWidgets('every page stays mounted, whichever tab is showing',
+      (WidgetTester tester) async {
+    stubRetrieveData();
+    stubRetrieveOptions();
+    stubRetrieveDensity();
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: MultiBlocProvider(providers: [
+      BlocProvider<SelectModelBloc>(
+        create: (_) => SelectModelBloc(),
+      ),
+      BlocProvider<ConstraintsBloc>(
+          create: (_) => ConstraintsBloc(finside: finside, apiBloc: apiBloc)
+            ..add(RequestConstraints(
+                model: Model(label: "Heston", value: "heston")))),
+      BlocProvider<SelectPageBloc>(create: (_) => SelectPageBloc())
+    ], child: WaitForConstraints(title: "Hello", finside: finside)))));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text("Density"));
+    await tester.pumpAndSettle();
+    // The body used to be `pages[index].widget`, so the two pages not showing
+    // were unmounted - and with them the form's text fields and their scroll
+    // position. All three stay mounted now; the tab only decides which paints.
+    // Which means they are *offstage*, so the finders have to be told to look.
+    expect(find.byType(InputForm, skipOffstage: false), findsOneWidget);
+    expect(find.byType(ShowDensity, skipOffstage: false), findsOneWidget);
+    expect(find.byType(ShowOptionPrices, skipOffstage: false), findsOneWidget);
   });
 
   testWidgets('the shell keeps one page storage bucket across rebuilds',

@@ -74,10 +74,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text("SomeTitle: CGMY"), findsOneWidget);
     expect(find.text("CGMY"), findsNothing);
-    // The selection has to do more than update the label: it also has to kick
-    // off the constraints fetch for the newly picked model. Asserted here so
-    // the RadioGroup migration cannot drop that half while still leaving the
-    // label looking correct.
-    verify(finside.fetchConstraints("cgmy")).called(1);
+    // The app bar publishes the model; the constraints fetch that follows is
+    // the shell reacting to that, not something this widget has to remember.
+    // Asserted on the bloc rather than on the label so the RadioGroup migration
+    // cannot publish nothing while still leaving the label looking correct.
+    expect(
+        tester
+            .element(find.byKey(const Key('AppBarComponent')))
+            .read<SelectModelBloc>()
+            .state,
+        const Model(label: "CGMY", value: "cgmy"));
+    // And nothing more than that: it used to fetch here as well, which put the
+    // app bar in a race with the shell over who asked for the new model.
+    verifyNever(finside.fetchConstraints("cgmy"));
   });
 }
