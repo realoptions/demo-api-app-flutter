@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:realoptions/blocs/api/api_bloc.dart';
 import 'package:realoptions/blocs/constraints/constraints_bloc.dart';
@@ -18,23 +20,119 @@ import 'package:realoptions/models/models.dart';
 import 'package:realoptions/blocs/select_page/select_page_bloc.dart';
 import 'package:realoptions/blocs/form/form_bloc.dart';
 
-class AppScaffold extends StatelessWidget {
-  const AppScaffold({super.key, required this.title, required this.apiKey});
+/// The signed-in shell: the API service, the tab bar, and the three pages.
+///
+/// Stateful on purpose. The service and the two long-lived blocs used to be
+/// built inside `build`, which meant every rebuild handed `BlocProvider` a
+/// brand new `create` closure — and a new closure makes `provider` dispose the
+/// old value and build a new one. So a model switch (which rebuilt this widget)
+/// silently threw away the http client, the tab the user was standing on, and
+/// any badge they had earned. Holding them on the [State] instead gives them
+/// the lifetime they were always meant to have.
+class AppScaffold extends StatefulWidget {
+  const AppScaffold({
+    super.key,
+    required this.title,
+    required this.apiKey,
+    this.finside,
+  });
   final String title;
   final String apiKey;
 
+  /// The API service, when the caller owns one.
+  ///
+  /// Left out in production, where this widget builds one from [apiKey] and
+  /// closes it along with itself. Injecting one (tests, or a shared client
+  /// later) hands the ownership question back to the caller: an injected
+  /// service is never closed here.
+  final FinsideApi? finside;
+
+  @override
+  State<AppScaffold> createState() => _AppScaffoldState();
+}
+
+class _AppScaffoldState extends State<AppScaffold> {
+  late final SelectPageBloc _selectPageBloc;
+  late ConstraintsBloc _constraintsBloc;
+
+  /// Keeps the constraints in step with the model.
+  ///
+  /// This is the only place the refetch is triggered, which is the point: this
+  /// State owns the [ConstraintsBloc], so "the model is now X" is all that is
+  /// needed to know the constraints have to be asked for again. Wiring it at
+  /// the pick site instead made the fetch one of the things the app bar had to
+  /// remember to do, so a model change from anywhere else - a restored session,
+  /// a deep link, a settings screen - left the form rendering the previous
+  /// model's parameters under the new model's name, with nothing about it
+  /// looking wrong.
+  StreamSubscription<Model>? _modelSubscription;
+
+  /// The service this widget created, if it created one.
+  FinsideApi? _ownedFinside;
+
+  /// The service everything below reads: the injected one when there is one,
+  /// otherwise the lazily built one for the current [AppScaffold.apiKey].
+  FinsideApi get _finside =>
+      widget.finside ?? (_ownedFinside ??= FinsideApi(apiKey: widget.apiKey));
+
+  @override
+  void initState() {
+    super.initState();
+    _selectPageBloc = SelectPageBloc();
+    final SelectModelBloc modelBloc = context.read<SelectModelBloc>();
+    _constraintsBloc = _newConstraintsBloc(modelBloc.state);
+    // The stream rather than a BlocBuilder: nothing here needs to rebuild, and
+    // rebuilding is what used to tear down the blocs along with the tab.
+    _modelSubscription = modelBloc.stream.listen((Model model) {
+      // The field, not a captured local: a token change swaps the bloc out
+      // from under this closure (see didUpdateWidget).
+      _constraintsBloc.getConstraints(model);
+    });
+  }
+
+  ConstraintsBloc _newConstraintsBloc(Model model) => ConstraintsBloc(
+        finside: _finside,
+        apiBloc: context.read<ApiBloc>(),
+      )
+        // The first load has to be seeded here: nothing has been picked yet, so
+        // no selection change is coming to ask for it.
+        ..add(RequestConstraints(model: model));
+
+  @override
+  void didUpdateWidget(AppScaffold oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final sameService = identical(oldWidget.finside, widget.finside);
+    if (oldWidget.apiKey == widget.apiKey && sameService) return;
+    // A new token means a new service, and the constraints that came through
+    // the old one are as good as unknown: ask again, for the model in use now.
+    _ownedFinside?.close();
+    _ownedFinside = null;
+    final old = _constraintsBloc;
+    _constraintsBloc =
+        _newConstraintsBloc(context.read<SelectModelBloc>().state);
+    old.close();
+  }
+
+  @override
+  void dispose() {
+    _modelSubscription?.cancel();
+    // Only what this State created. `BlocProvider.value` below deliberately
+    // does not close its value, so this is the one place that does.
+    _constraintsBloc.close();
+    _selectPageBloc.close();
+    _ownedFinside?.close();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
-    return BlocBuilder<SelectModelBloc, Model>(builder: (context, data) {
-      final FinsideApi finside = FinsideApi(apiKey: apiKey);
-      return MultiBlocProvider(providers: [
-        BlocProvider<ConstraintsBloc>(
-            create: (context) => ConstraintsBloc(
-                finside: finside, apiBloc: context.read<ApiBloc>())
-              ..add(RequestConstraints(model: data))),
-        BlocProvider<SelectPageBloc>(create: (context) => SelectPageBloc())
-      ], child: WaitForConstraints(finside: finside, title: title));
-    });
+    return MultiBlocProvider(providers: [
+      // `.value`, because these outlive any single build and are closed in
+      // [dispose] — `create` would hand provider the right to close them, and
+      // provider would exercise it on the next rebuild.
+      BlocProvider<SelectPageBloc>.value(value: _selectPageBloc),
+      BlocProvider<ConstraintsBloc>.value(value: _constraintsBloc),
+    ], child: WaitForConstraints(finside: _finside, title: widget.title));
   }
 }
 
@@ -46,7 +144,6 @@ class WaitForConstraints extends StatelessWidget {
   });
   final String title;
   final FinsideApi finside;
-  //final SelectPageBloc selectPageBloc;
   @override
   Widget build(BuildContext context) {
     return BlocBuilder<ConstraintsBloc, ConstraintsState>(
@@ -152,8 +249,25 @@ class _ScaffoldState extends State<_Scaffold> {
               title: widget.title,
               choices: MODEL_CHOICES,
             ),
+            // IndexedStack, not `_pages[selectedIndex].widget`.
+            //
+            // Swapping the body for the selected page only looked like a
+            // change of view: it *unmounts* the page left behind, so its State
+            // — every TextEditingController in the form, every scroll offset —
+            // is disposed and re-seeded from the blocs on the way back. Typing
+            // a rate, glancing at the density chart and coming back reset the
+            // field. IndexedStack keeps all three mounted and paints only the
+            // selected one, so switching tabs is now a paint change rather than
+            // a rebuild of the world.
             body: PageStorage(
-                bucket: _bucket, child: _pages[selectedIndex].widget),
+                bucket: _bucket,
+                child: IndexedStack(
+                  index: selectedIndex,
+                  // Built fresh each build, but the entries themselves are the
+                  // const widgets in `_pages`, so each child is the identical
+                  // widget instance and the mounted subtree is reused.
+                  children: [for (final PageEntry e in _pages) e.widget],
+                )),
             bottomNavigationBar: BottomNavigationBar(
               items: [
                 for (int index = 0; index < _pages.length; index++)

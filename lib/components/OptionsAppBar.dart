@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
-import 'package:realoptions/blocs/constraints/constraints_bloc.dart';
 import 'package:realoptions/blocs/select_model/select_model_bloc.dart';
 import 'package:realoptions/models/models.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -69,8 +68,12 @@ class OptionsAppBar extends StatelessWidget implements PreferredSizeWidget {
                       // rather than pushed into the blocs.
                       onChanged: (Model? picked) {
                         if (picked == null) return;
+                        // Publishing the model is the whole job here.
+                        // Re-fetching the constraints is the shell reacting to
+                        // that (see AppScaffold), so this cannot be the only
+                        // place that knows a model changed - and it no longer
+                        // races the shell over who asks first.
                         context.read<SelectModelBloc>().setModel(picked);
-                        context.read<ConstraintsBloc>().getConstraints(picked);
                         Navigator.pop(modalContext);
                       },
                       child: ListView(
